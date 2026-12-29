@@ -1,6 +1,4 @@
 # PixelPals
-neXus
-# PixelPals
 
 > 让语言学习发生在真实的情境中，让每一次开口都有意义。
 
