@@ -1,0 +1,39 @@
+# Operating system and local editors
+.DS_Store
+._*
+Thumbs.db
+.idea/
+.vscode/*
+!.vscode/extensions.json
+!.vscode/tasks.json
+*.swp
+
+# Local configuration and credentials
+.env
+.env.*
+!.env.example
+!.env.*.example
+!.env.sample
+!.env.template
+*.key
+*.p12
+*.pfx
+*.private.pem
+
+# Dependencies and caches
+node_modules/
+.venv/
+venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.cache/
+
+# Generated output and logs
+dist/
+build/
+.next/
+coverage/
+*.log
