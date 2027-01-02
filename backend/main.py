@@ -23,7 +23,7 @@ SPEECH_API_KEY = os.getenv("SPEECH_API_KEY")
 
 from fastapi import FastAPI, HTTPException, UploadFile, File
 from pydantic import BaseModel
-from uuid import uuid4
+from uuid import UUID, uuid4
 
 app = FastAPI(title="PixelPals API")
 
@@ -333,4 +333,67 @@ async def transcribe(file: UploadFile = File(...)):
         "audio_path": uploaded["path"],
         "upload_seconds": round(ready - start, 2),
         "stt_seconds": round(end - ready, 2)
+    }
+
+@app.post("/sessions/{session_id}/voice-messages")
+async def save_voice(session_id: UUID, file: UploadFile = File(...)):
+    sid = str(session_id)
+
+    query = (
+        supabase.table("sessions")
+        .select("session_id")
+        .eq("session_id", sid)
+    )
+
+    session = await run_in_threadpool(query.execute)
+
+    if not session.data:
+        raise HTTPException(404, "Session not found")
+
+    result = await transcribe(file)
+    text = result["transcript"]
+
+    if not isinstance(text, str) or not text.strip():
+        raise HTTPException(502, "No transcript")
+
+    row = {
+        "message_id": str(uuid4()),
+        "session_id": sid,
+        "role": "user",
+        "content": text,
+        "audio_path": result["audio_path"]
+    }
+
+    await run_in_threadpool(
+        supabase.table("messages").insert(row).execute
+    )
+
+    return row
+
+
+@app.get("/sessions/{session_id}/messages/{message_id}/audio")
+def replay_audio(session_id: UUID, message_id: UUID):
+    result = (
+        supabase.table("messages")
+        .select("audio_path")
+        .eq("session_id", str(session_id))
+        .eq("message_id", str(message_id))
+        .execute()
+    )
+
+    if not result.data or not result.data[0]["audio_path"]:
+        raise HTTPException(404, "No recording")
+
+    path = result.data[0]["audio_path"]
+
+    signed = supabase.storage.from_("audio").create_signed_url(
+        path, 600
+    )
+
+    if not signed.get("signedURL"):
+        raise HTTPException(502, "Cannot sign recording")
+
+    return {
+        "audio_url": signed["signedURL"],
+        "expires_in": 600
     }
