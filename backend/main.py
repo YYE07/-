@@ -1,3 +1,4 @@
+import json
 from time import perf_counter
 from supabase import create_client
 from fastapi.concurrency import run_in_threadpool
@@ -64,6 +65,103 @@ def create_session():
         "status": "Session created"
     }
 
+def npc_reply(session_id, message):
+    key = os.getenv("OPENAI_NEXT_API_KEY") or SPEECH_API_KEY
+
+    if not key:
+        raise HTTPException(500, "Missing chat API key")
+
+    if not message.strip():
+        raise HTTPException(422, "Empty message")
+
+    # 获取最近20条历史消息
+    history = (
+        supabase.table("messages")
+        .select("role,content,created_at")
+        .eq("session_id", session_id)
+        .order("created_at", desc=True)
+        .order("role")
+        .limit(20)
+        .execute()
+    )
+
+    # 设置NPC身份
+    messages = [{
+        "role": "system",
+        "content": "You are a friendly cafe barista. Remember the order. "
+                   "Reply naturally in simple English within 20 words."
+    }]
+
+    # 加入历史对话
+    for row in reversed(history.data):
+        if row["role"] in ("user", "npc"):
+            messages.append({
+                "role": "assistant" if row["role"] == "npc" else "user",
+                "content": row["content"]
+            })
+
+    # 加入当前用户输入
+    messages.append({
+        "role": "user",
+        "content": message
+    })
+
+    parts = []
+
+    try:
+        with httpx.stream(
+            "POST",
+            "https://api.openai-next.com/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {key}"
+            },
+            json={
+                "model": "gpt-5.4-mini",
+                "messages": messages,
+                "stream": True
+            },
+            timeout=30
+        ) as res:
+
+            res.raise_for_status()
+
+            for line in res.iter_lines():
+                if not line.startswith("data:"):
+                    continue
+
+                data = line[5:].strip()
+
+                if data == "[DONE]":
+                    reply = "".join(parts).strip()
+
+                    if reply:
+                        return reply
+
+                    break
+
+                chunk = json.loads(data)
+
+                if "error" in chunk:
+                    raise HTTPException(502, "Chat stream error")
+
+                for choice in chunk.get("choices", []):
+                    parts.append(
+                        choice.get("delta", {}).get("content") or ""
+                    )
+
+    except httpx.TimeoutException:
+        raise HTTPException(504, "Chat timeout")
+
+    except httpx.HTTPStatusError as exc:
+        raise HTTPException(
+            502,
+            f"Chat HTTP {exc.response.status_code}"
+        )
+
+    except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+        raise HTTPException(502, "Invalid chat response")
+
+    raise HTTPException(502, "Empty or incomplete reply")
 
 class ChatRequest(BaseModel):
     session_id: str
@@ -85,7 +183,8 @@ def chat(request: ChatRequest):
         raise HTTPException(404, "Session not found")
 
     # 暂时使用模拟 AI 回复
-    reply = "Hello! What would you like to order?"
+        # 调用真实AI生成回复
+    reply = npc_reply(request.session_id, request.message)
 
     # 准备双方的对话数据
     messages = [
