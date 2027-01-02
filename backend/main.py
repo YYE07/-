@@ -1,3 +1,7 @@
+from time import perf_counter
+from supabase import create_client
+from fastapi.concurrency import run_in_threadpool
+from pathlib import Path
 import asyncio
 from pydantic import HttpUrl
 import os
@@ -7,6 +11,13 @@ from pydantic import Field
 from dotenv import load_dotenv
 
 load_dotenv()
+SUPABASE_URL = os.getenv("SUPABASE_URL")
+SUPABASE_KEY = os.getenv("SUPABASE_SECRET_KEY")
+if not SUPABASE_URL or not SUPABASE_KEY:
+    raise RuntimeError("Missing Supabase configuration")
+
+supabase = create_client(SUPABASE_URL, SUPABASE_KEY)
+
 
 SPEECH_API_KEY = os.getenv("SPEECH_API_KEY")
 
@@ -91,11 +102,50 @@ async def upload_audio(file: UploadFile = File(...)):
     if not (file.content_type or "").startswith("audio/"):
         raise HTTPException(415, "Expected audio")
 
+    # 获取文件后缀
+    extension = Path(file.filename or "").suffix.lower()
+
+    if extension not in {".mp3", ".wav", ".m4a", ".webm"}:
+        raise HTTPException(415, "Unsupported audio format")
+
+    # 生成唯一文件名
+    filename = f"{uuid4()}{extension}"
+
+    # 设置云端存储路径
+    path = f"recordings/{filename}"
+
+    bucket = supabase.storage.from_("audio")
+
+    try:
+        # 上传到 Supabase
+        await run_in_threadpool(
+            bucket.upload,
+            path,
+            audio,
+            {"content-type": file.content_type or str()}
+        )
+
+        # 生成有效期为10分钟的临时链接
+        result = await run_in_threadpool(
+            bucket.create_signed_url,
+            path,
+            600
+        )
+
+        signed_url = result["signedURL"]
+
+        if not signed_url:
+            raise ValueError("Missing signed URL")
+
+    except Exception as e:
+        print("Storage error:", type(e).__name__)
+        raise HTTPException(502, "Audio storage failed")
+
     return {
-        "filename": file.filename,
-        "content_type": file.content_type,
-        "size_bytes": len(audio),
-        "status": "Audio received"
+        "filename": filename,
+        "path": path,
+        "audio_url": signed_url,
+        "status": "Upload successful"
     }
 
 class SpeechRequest(BaseModel):
@@ -202,3 +252,29 @@ async def stt(body: AudioSource):
             "source_url": str(body.source_url)
         }
     )
+
+@app.post("/transcribe")
+async def transcribe(file: UploadFile = File(...)):
+
+    # 记录开始时间
+    start = perf_counter()
+
+    # 上传录音并生成临时链接
+    uploaded = await upload_audio(file)
+
+    ready = perf_counter()
+
+    # 自动调用语音识别
+    result = await stt(
+        AudioSource(source_url=HttpUrl(uploaded["audio_url"]))
+    )
+
+    end = perf_counter()
+
+    # 返回识别结果
+    return {
+        "transcript": result["output"],
+        "audio_path": uploaded["path"],
+        "upload_seconds": round(ready - start, 2),
+        "stt_seconds": round(end - ready, 2)
+    }
