@@ -27,7 +27,6 @@ from uuid import uuid4
 
 app = FastAPI(title="PixelPals API")
 
-sessions = {}
 
 
 @app.get("/")
@@ -42,12 +41,27 @@ def health():
 
 @app.post("/sessions")
 def create_session():
+
     session_id = str(uuid4())
-    sessions[session_id] = []
+
+    data = {
+        "session_id": session_id,
+        "scene": "cafe",
+        "task_completed": False
+    }
+
+    try:
+        supabase.table("sessions").insert(data).execute()
+
+    except Exception as e:
+        print("Database error:", type(e).__name__)
+        raise HTTPException(500, "Failed to create session")
+
 
     return {
         "session_id": session_id,
-        "scene": "cafe"
+        "scene": "cafe",
+        "status": "Session created"
     }
 
 
@@ -58,15 +72,42 @@ class ChatRequest(BaseModel):
 
 @app.post("/chat")
 def chat(request: ChatRequest):
-    if request.session_id not in sessions:
-        raise HTTPException(status_code=404, detail="Session not found")
 
+    # 从数据库检查会话是否存在
+    session = (
+        supabase.table("sessions")
+        .select("session_id")
+        .eq("session_id", request.session_id)
+        .execute()
+    )
+
+    if not session.data:
+        raise HTTPException(404, "Session not found")
+
+    # 暂时使用模拟 AI 回复
     reply = "Hello! What would you like to order?"
 
-    sessions[request.session_id].append({
-        "user": request.message,
-        "npc": reply
-    })
+    # 准备双方的对话数据
+    messages = [
+        {
+            "session_id": request.session_id,
+            "role": "user",
+            "content": request.message
+        },
+        {
+            "session_id": request.session_id,
+            "role": "npc",
+            "content": reply
+        }
+    ]
+
+    # 将双方对话一起写入数据库
+    try:
+        supabase.table("messages").insert(messages).execute()
+
+    except Exception as e:
+        print("Database error:", type(e).__name__)
+        raise HTTPException(500, "Failed to save messages")
 
     return {
         "user_message": request.message,
@@ -75,16 +116,31 @@ def chat(request: ChatRequest):
 @app.get("/sessions/{session_id}/messages")
 def get_messages(session_id: str):
 
-    if session_id not in sessions:
-        raise HTTPException(
-            status_code=404,
-            detail="Session not found"
-        )
+    # 检查会话是否存在
+    session = (
+        supabase.table("sessions")
+        .select("session_id")
+        .eq("session_id", session_id)
+        .execute()
+    )
+
+    if not session.data:
+        raise HTTPException(404, "Session not found")
+
+    # 查询该会话的全部对话
+    result = (
+        supabase.table("messages")
+        .select("*")
+        .eq("session_id", session_id)
+        .order("created_at")
+        .order("role", desc=True)
+        .execute()
+    )
 
     return {
         "session_id": session_id,
-        "messages": sessions[session_id],
-        "total": len(sessions[session_id])
+        "messages": result.data,
+        "total": len(result.data)
     }
 
 @app.post("/upload-audio")
